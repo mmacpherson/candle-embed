@@ -1,0 +1,98 @@
+# Release: push a v* tag on main whose version matches Cargo.toml and
+# pyproject.toml, after `make release-check` has passed on that exact commit:
+#
+#   make release-check
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# PyPI's trusted publisher for `candle-embed` must name this workflow
+# (`release.yml`) and the `pypi` environment.
+name: release
+
+on:
+  push:
+    tags: [v*]
+
+permissions: {}
+
+jobs:
+  check-tag:
+    name: Tag matches version, on main, checked by make release-check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag matches Cargo.toml and pyproject.toml and is on main
+        run: |
+          cargo_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          py_version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$cargo_version" != "$py_version" ]; then
+            echo "::error::Cargo.toml ($cargo_version) and pyproject.toml ($py_version) versions differ"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v$py_version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $py_version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on origin/main"
+            exit 1
+          fi
+      - name: Verify make release-check passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count)
+          if [ "$passed" = 0 ]; then
+            echo "::error::no successful make release-check (manual workflow_dispatch run of ci.yml) on $GITHUB_SHA; run make release-check on main first, then tag the commit it names"
+            exit 1
+          fi
+
+  ci:
+    needs: check-tag
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish to PyPI
+    needs: ci
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/candle-embed
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: GitHub Release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "$GITHUB_REF_NAME"
+          --generate-notes
+          --verify-tag

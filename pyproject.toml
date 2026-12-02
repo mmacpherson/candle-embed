@@ -1,0 +1,35 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "candle-embed"
+version = "0.1.0"
+description = "Lightweight pure-Rust BERT sentence embeddings for Python via Candle (abi3 wheels, no onnxruntime)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Mike Macpherson" }]
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+]
+
+[project.urls]
+Homepage = "https://github.com/mmacpherson/candle-embed"
+Repository = "https://github.com/mmacpherson/candle-embed"
+
+[tool.maturin]
+python-source = "python"
+module-name = "candle_embed._candle_embed"
+features = ["extension-module"]
