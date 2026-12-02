@@ -115,6 +115,19 @@ jobs:
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
 
+  msrv:
+    name: Rust MSRV (1.89)
+    needs: scope
+    if: needs.scope.outputs.tier != 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - name: Check crate against MSRV
+        run: cargo check --locked
+
   python-test:
     name: Python (${{ matrix.os }}, ${{ matrix.python }})
     needs: scope
@@ -231,7 +244,7 @@ jobs:
   ci-passed:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Manual full CI passed' || 'CI passed' }}
     if: always()
-    needs: [scope, rust-check, python-test, macos, sdist, wheels]
+    needs: [scope, rust-check, msrv, python-test, macos, sdist, wheels]
     runs-on: ubuntu-latest
     steps:
       - name: Every enabled job succeeded, and every other was skipped
@@ -248,6 +261,7 @@ jobs:
             | {
                 scope: true,
                 "rust-check": $code,
+                msrv: $code,
                 "python-test": $code,
                 macos: ($macos == "true"),
                 sdist: $full,

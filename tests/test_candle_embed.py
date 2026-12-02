@@ -212,3 +212,110 @@ def test_unnormalized_and_validation_errors(tmp_path: pathlib.Path) -> None:
 
     with pytest.raises(ValueError, match="unsupported pooling"):
         TextEmbedding(str(model_dir), pooling="max")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="max_length"):
+        TextEmbedding(str(model_dir), max_length=1)
+
+    with pytest.raises(ValueError, match="max_length"):
+        TextEmbedding(str(model_dir), max_length=2)
+
+
+def test_safe_cache_dir_prevents_traversal(tmp_path: pathlib.Path) -> None:
+    from candle_embed import _safe_cache_dir
+
+    cache_root = tmp_path / "cache"
+    cache_root.mkdir()
+    resolved = _safe_cache_dir(cache_root, "owner/repo", "x/../../escaped")
+    assert resolved.is_relative_to(cache_root.resolve())
+    assert resolved.parent == cache_root.resolve()
+    assert not (tmp_path / "escaped").exists()
+
+
+def test_download_strips_auth_on_cross_origin_redirect_and_rejects_downgrade(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import http.server
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from candle_embed import _SafeRedirectHandler, _download_file, _origin
+
+    received_auth: list[str | None] = []
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            received_auth.append(self.headers.get("Authorization"))
+            body = b"ok-payload"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    target_srv = http.server.HTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_port = target_srv.server_address[1]
+
+    class RedirectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{target_port}/file")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    redir_srv = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redir_port = redir_srv.server_address[1]
+
+    t1 = threading.Thread(target=target_srv.serve_forever, daemon=True)
+    t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+    try:
+        monkeypatch.setenv("HF_TOKEN", "dummy-secret-token")
+        url = f"http://127.0.0.1:{redir_port}/start"
+        dest = tmp_path / "downloaded.bin"
+        _download_file(url, dest, trusted_origin=_origin(url))
+        assert dest.read_bytes() == b"ok-payload"
+        assert received_auth == [None], f"Authorization leaked cross-origin: {received_auth}"
+    finally:
+        redir_srv.shutdown()
+        target_srv.shutdown()
+
+    handler = _SafeRedirectHandler()
+    https_req = urllib.request.Request("https://huggingface.co/model/file")
+    with pytest.raises(urllib.error.HTTPError, match="HTTPS downgrade"):
+        handler.redirect_request(https_req, None, 302, "Found", {}, "http://cdn.example/file")
+
+
+def test_download_rejects_truncated_body_without_caching(tmp_path: pathlib.Path) -> None:
+    import http.server
+    import threading
+
+    from candle_embed import _download_file
+
+    class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"abc")
+            self.close_connection = True
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), TruncatedHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        dest = tmp_path / "weights.safetensors"
+        with pytest.raises(OSError, match="Incomplete download"):
+            _download_file(f"http://127.0.0.1:{port}/weights.safetensors", dest)
+        assert not dest.exists()
+    finally:
+        srv.shutdown()

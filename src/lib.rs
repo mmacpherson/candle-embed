@@ -8,7 +8,7 @@ use candle_transformers::models::bert::{BertModel, Config as BertConfig};
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
+use tokenizers::{PaddingParams, PaddingStrategy, PostProcessor, Tokenizer, TruncationParams};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pooling {
@@ -61,6 +61,15 @@ impl BertEmbedder {
 
         let mut tokenizer = Tokenizer::from_file(tokenizer_path)
             .map_err(|e| format!("failed to load tokenizer {}: {e}", tokenizer_path.display()))?;
+        let special_tokens = tokenizer
+            .get_post_processor()
+            .map_or(0, |p| p.added_tokens(false));
+        let min_len = special_tokens + 1;
+        if max_len < min_len {
+            return Err(format!(
+                "max_length ({max_len}) must be >= {min_len} to fit {special_tokens} special tokens and at least 1 content token"
+            ));
+        }
         tokenizer
             .with_truncation(Some(TruncationParams {
                 max_length: max_len,
